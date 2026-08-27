@@ -1,14 +1,62 @@
 # DigiTwin
 
-An AI-powered digital twin platform: live sensor telemetry from a physical
-system flows into a browser-based 3D digital twin, with an AI layer that
-explains anomalies, estimates remaining useful life, and answers natural
-language questions about the fleet.
+An AI-powered digital twin for a warehouse robot fleet: live sensor telemetry
+drives a real-time 3D visualization, an anomaly/health-scoring pipeline
+raises alerts, and an AI layer explains them, estimates remaining useful
+life, and answers natural-language questions — grounded in the fleet's
+actual data.
 
-This repo implements one real, end-to-end **vertical slice** — a warehouse
-AMR (autonomous mobile robot) fleet — rather than the full platform vision
-in one pass. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for what's
-fully real vs. architecturally stubbed, and why.
+This repo is one real, end-to-end **vertical slice** (a warehouse AMR fleet),
+not the full platform vision built shallowly. The section below is a direct,
+honest breakdown of what actually runs vs. what's mocked or stubbed — see
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full technical detail,
+data-flow diagram, and a dated log of the real bugs found by actually
+running each piece.
+
+## Tech stack
+
+- **Backend:** FastAPI, SQLAlchemy (async), Alembic, Celery + Redis, PostgreSQL + pgvector
+- **Frontend:** Next.js 15, React, TypeScript, Tailwind, shadcn/ui, React Three Fiber (3D)
+- **AI:** OpenAI Responses API when `OPENAI_API_KEY` is set, otherwise a deterministic offline mock adapter — same code path either way, so the app is fully usable with zero API cost
+- **Infra:** Docker Compose, MinIO (S3-compatible object storage), a standalone Python fleet simulator standing in for real robots
+
+## What this does — highlights
+
+- **Live 3D digital twin:** 4 simulated robots physically move around a
+  warehouse floor plan in the browser, driven by real sensor readings
+  flowing through Postgres → Redis pub/sub → WebSocket, not polling or
+  fake animation.
+- **Grounded AI, not decorative AI:** every alert explanation, RUL
+  estimate, and Q&A answer is built from the twin's actual live sensor
+  values and history. With no OpenAI key it runs on a deterministic mock
+  adapter that still reads real data (`mode: "mock"` is shown in the UI,
+  not hidden); set `OPENAI_API_KEY` and the identical code path calls the
+  real OpenAI API instead.
+- **RAG over uploaded documents:** upload a text/markdown doc, and
+  questions get answered against real chunked, embedded, pgvector-searched
+  content — not a keyword grep.
+
+## What actually works vs. what's stubbed
+
+Verified by running the stack fresh (`docker compose down -v && up
+--build`), clicking through every page, and exercising every endpoint —
+not just by reading the code.
+
+| Feature | Status |
+|---|---|
+| Sensor ingest, live pose/telemetry, WebSocket fan-out to the 3D view | **Real** |
+| Health/risk scoring and anomaly detection (Celery, real thresholds) | **Real** |
+| Alerting, incl. AI-generated explanation grounded in the triggering data | **Real** |
+| Historical replay (scrub a time range, watch past positions) | **Real** |
+| AI explanations / RUL estimates / Q&A (mock adapter or real OpenAI) | **Real**, mode always labeled in the response |
+| RAG document upload, chunking, embedding, pgvector retrieval | **Real** — retrieval genuinely finds the right chunk; in mock mode the answer text is a templated hint plus the raw retrieved passage, not true LLM synthesis (upgrades automatically with an API key) |
+| PDF report export (real data → real PDF → MinIO → presigned download) | **Real**, incl. a verified downloadable multi-page PDF |
+| Auth (JWT session, org/project/role model) | **Real, minimal** — no OAuth, no password reset |
+| LangGraph multi-agent graph | **Partial** — 5 of 8 nodes (Vision, Sensor, Maintenance, Prediction, Coordinator) query real data end-to-end via `POST /api/v1/ai/agents/ask`; Planner, Explanation, and Report are pass-through stubs |
+| Computer vision (camera feed, object detection) | **Explicit mock** — the UI literally says "camera feed placeholder"; the simulator never produces real image bytes, so there's no real image for a real model to run against |
+| CAD export | **Explicit stub** — the endpoint responds `status: "not_implemented"`, no fabricated file |
+| ROS2 / Isaac Sim / Gazebo bridge | **Stub** — documented topic mapping only, never run against real ROS2 |
+| Slack / email / voice alerting | **Not implemented** — no endpoint exists |
 
 ## Quickstart
 
@@ -97,20 +145,12 @@ A handful of tests (`test_health_score.py`, `test_ai_mock_adapter.py`,
 directly from `apps/api` in a local virtualenv with `pip install -e ".[dev]"`
 then `pytest digitwin/tests/test_health_score.py digitwin/tests/test_ai_mock_adapter.py digitwin/tests/test_connection_manager.py`.
 
-## What's real vs. stubbed, and known gaps
+## Development
 
-This is a scoped build, not a shortcut — see the table in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#whats-real-vs-stubbed) for the
-full breakdown, and the "Verified end-to-end" / dated sections below it for
-what's actually been run (not just written) and the real bugs that surfaced
-along the way. As of the last verification pass: sensor ingest, live 3D
-twin, health/anomaly detection and alerting, the mock/real AI switch, RAG
-(document upload/chunk/embed/retrieve), 5 of 8 LangGraph agent nodes, and
-PDF report export are all real and confirmed working against a fresh
-`docker compose down -v && up` with zero manual steps. Auth is real-shaped
-but minimal (no OAuth/password reset). Computer vision stays an explicit
-mock — there's no real image data anywhere in this slice for a real model
-to run against (see `cv/pipeline.py`). CAD export and Slack/email/voice
-alerting are explicit stubs / not implemented. The ROS2 bridge is
-documentation-only, untested against real ROS2/Gazebo (no such environment
-was available).
+This project was built with [Claude Code](https://claude.com/claude-code)
+doing the implementation, with me directing the architecture, scoping which
+features would be real vs. explicitly stubbed, and reviewing/verifying the
+result — including personally driving the app end to end (not just reading
+diffs) before treating any feature as done. `docs/ARCHITECTURE.md` keeps a
+dated log of that verification process, including the real bugs it
+surfaced and how they were fixed.
