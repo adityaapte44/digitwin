@@ -1,19 +1,24 @@
 from datetime import datetime, timedelta, timezone
 
+import bcrypt
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 
 from digitwin.config import get_settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# passlib's CryptContext is unmaintained and incompatible with bcrypt>=4.1
+# (it probes bcrypt.__about__.__version__, which bcrypt 4.1 removed) — call
+# the bcrypt library directly instead.
+_BCRYPT_MAX_BYTES = 72  # bcrypt silently ignores bytes beyond this; truncate deliberately
 
 
 def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+    truncated = password.encode("utf-8")[:_BCRYPT_MAX_BYTES]
+    return bcrypt.hashpw(truncated, bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(password: str, hashed: str) -> bool:
-    return pwd_context.verify(password, hashed)
+    truncated = password.encode("utf-8")[:_BCRYPT_MAX_BYTES]
+    return bcrypt.checkpw(truncated, hashed.encode("utf-8"))
 
 
 def create_access_token(subject: str) -> str:

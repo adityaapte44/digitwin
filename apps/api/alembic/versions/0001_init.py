@@ -49,8 +49,13 @@ def upgrade() -> None:
     )
     op.create_index("ix_users_email", "users", ["email"])
 
+    # create_type=False: the type is created explicitly below via
+    # .create(checkfirst=True); leaving create_type at its default (True)
+    # makes op.create_table's own DDL try to CREATE TYPE a second time and
+    # fail with DuplicateObjectError, since checkfirst isn't honored on
+    # that second, implicit creation.
     membership_role = postgresql.ENUM(
-        "admin", "engineer", "operator", "viewer", name="membership_role"
+        "admin", "engineer", "operator", "viewer", name="membership_role", create_type=False
     )
     membership_role.create(op.get_bind(), checkfirst=True)
 
@@ -64,7 +69,7 @@ def upgrade() -> None:
     )
 
     twin_object_type = postgresql.ENUM(
-        "robot", "shelf", "conveyor", "forklift", "dock", name="twin_object_type"
+        "robot", "shelf", "conveyor", "forklift", "dock", name="twin_object_type", create_type=False
     )
     twin_object_type.create(op.get_bind(), checkfirst=True)
 
@@ -93,7 +98,7 @@ def upgrade() -> None:
 
     sensor_type = postgresql.ENUM(
         "camera", "lidar", "encoder", "battery", "motor_current", "temperature", "imu", "gps",
-        name="sensor_type",
+        name="sensor_type", create_type=False,
     )
     sensor_type.create(op.get_bind(), checkfirst=True)
 
@@ -119,9 +124,9 @@ def upgrade() -> None:
     )
     op.create_index("ix_sensor_readings_stream_ts", "sensor_readings", ["stream_id", "ts"])
 
-    alert_severity = postgresql.ENUM("info", "warning", "critical", name="alert_severity")
+    alert_severity = postgresql.ENUM("info", "warning", "critical", name="alert_severity", create_type=False)
     alert_severity.create(op.get_bind(), checkfirst=True)
-    alert_status = postgresql.ENUM("open", "ack", "resolved", name="alert_status")
+    alert_status = postgresql.ENUM("open", "ack", "resolved", name="alert_status", create_type=False)
     alert_status.create(op.get_bind(), checkfirst=True)
 
     op.create_table(

@@ -35,8 +35,13 @@ services:
       MINIO_ROOT_USER: digitwin
       MINIO_ROOT_PASSWORD: digitwin123
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      # Same reasoning as API_PORT below — configurable in case 9000/9001
+      # are already taken on your machine. S3_PUBLIC_URL in .env must be
+      # kept in sync with MINIO_API_PORT (unlike API_PORT, this one can't
+      # be auto-derived here: S3_PUBLIC_URL is consumed at api-container
+      # runtime via env_file, not at a build step docker-compose controls).
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - minio_data:/data
     healthcheck:
@@ -57,7 +62,10 @@ services:
       redis:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      # Host-side port is configurable via API_PORT (default 8000) in case
+      # something else on your machine already owns 8000 — the container
+      # always listens on 8000 internally, only the published port changes.
+      - "${API_PORT:-8000}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 5s
@@ -93,6 +101,13 @@ services:
     build:
       context: ../apps/web
       dockerfile: ../../infra/docker/web.Dockerfile
+      args:
+        # Next.js inlines NEXT_PUBLIC_* vars into the client bundle at BUILD
+        # time, not at container runtime — env_file below has no effect on
+        # them. Derived from API_PORT so there's one knob, not two vars that
+        # can drift out of sync.
+        NEXT_PUBLIC_API_URL: http://localhost:${API_PORT:-8000}
+        NEXT_PUBLIC_WS_URL: ws://localhost:${API_PORT:-8000}
     env_file:
       - ../.env
     depends_on:

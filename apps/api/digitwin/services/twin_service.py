@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -129,6 +129,38 @@ async def ingest_readings(db: AsyncSession, batch: IngestBatch) -> int:
 async def list_sensor_streams(db: AsyncSession, twin_object_id: uuid.UUID) -> list[SensorStream]:
     result = await db.execute(select(SensorStream).where(SensorStream.twin_object_id == twin_object_id))
     return list(result.scalars().all())
+
+
+async def get_readings_summary(db: AsyncSession, twin_object_id: uuid.UUID, window: timedelta = timedelta(minutes=2)) -> str:
+    """Latest value per sensor type for a twin object, as a short string
+    (e.g. "battery=42.1%, motor_current=8.3A"), for feeding into AI prompts.
+    Shared by the /ai/* routes and the agent graph's sensor/prediction
+    nodes so both reason over identically-derived context.
+    """
+    since = datetime.now(timezone.utc) - window
+    result = await db.execute(
+        select(SensorStream.sensor_type, SensorStream.unit, SensorReading.value)
+        .join(SensorReading, SensorReading.stream_id == SensorStream.id)
+        .where(SensorStream.twin_object_id == twin_object_id, SensorReading.ts >= since)
+        .order_by(SensorReading.ts.desc())
+    )
+    seen: dict[str, str] = {}
+    for sensor_type, unit, value in result.all():
+        key = sensor_type.value
+        if key not in seen:
+            seen[key] = f"{key}={value:.1f}{unit}"
+    return ", ".join(seen.values()) or "no recent readings"
+
+
+async def get_latest_reading(db: AsyncSession, twin_object_id: uuid.UUID, sensor_type: SensorType) -> SensorReading | None:
+    result = await db.execute(
+        select(SensorReading)
+        .join(SensorStream, SensorStream.id == SensorReading.stream_id)
+        .where(SensorStream.twin_object_id == twin_object_id, SensorStream.sensor_type == sensor_type)
+        .order_by(SensorReading.ts.desc())
+        .limit(1)
+    )
+    return result.scalars().first()
 
 
 async def get_pose_timeline(

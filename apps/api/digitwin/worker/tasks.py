@@ -1,16 +1,20 @@
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from digitwin.config import get_settings
 from digitwin.db.models.alert import Alert, AlertSeverity, AlertStatus
 from digitwin.db.models.org import Project
 from digitwin.db.models.sensor import SensorReading, SensorStream, SensorType
 from digitwin.db.models.twin import TwinObject
-from digitwin.db.session import async_session_factory
 from digitwin.services.ai.adapter import get_ai_adapter
 from digitwin.services.connection_manager import manager
+from digitwin.services.exports.pdf import generate_report_pdf
+from digitwin.services.exports.storage import upload_bytes
 from digitwin.services.health_score import BANDS, broadcast_score_changes, recompute_project_twin_scores
 from digitwin.worker.celery_app import celery_app
 
@@ -19,13 +23,40 @@ logger = logging.getLogger(__name__)
 ANOMALY_COOLDOWN = timedelta(minutes=3)
 
 
+@asynccontextmanager
+async def task_scope():
+    """Each Celery task body runs via `asyncio.run(...)`, which spins up a
+    brand-new event loop per invocation. The app-wide `engine` and the
+    ConnectionManager singleton's redis client (db/session.py,
+    connection_manager.py) are created once and cache connections bound to
+    whichever loop first touched them — correct for the FastAPI app (one
+    process, one loop, forever), but reusing that pool/client from a
+    task's own fresh loop crashes with "attached to a different loop" on
+    that task type's second-or-later run in a given forked Celery worker
+    process. So: a short-lived engine + a reset redis client, scoped to
+    exactly one task invocation, disposed/closed when it's done.
+    """
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    manager._redis = None
+    try:
+        async with session_factory() as session:
+            yield session
+    finally:
+        await engine.dispose()
+        if manager._redis is not None:
+            await manager._redis.aclose()
+            manager._redis = None
+
+
 @celery_app.task(name="recompute_health_scores")
 def recompute_health_scores() -> None:
     asyncio.run(_recompute_health_scores())
 
 
 async def _recompute_health_scores() -> None:
-    async with async_session_factory() as db:
+    async with task_scope() as db:
         projects = (await db.execute(select(Project))).scalars().all()
         for project in projects:
             twin_ids = [
@@ -53,7 +84,7 @@ async def _sweep_anomalies() -> None:
     object+category, create one and ask the AI adapter to explain it.
     """
     since = datetime.now(timezone.utc) - timedelta(seconds=90)
-    async with async_session_factory() as db:
+    async with task_scope() as db:
         rows = (
             await db.execute(
                 select(SensorStream, SensorReading)
@@ -135,10 +166,38 @@ async def _sweep_anomalies() -> None:
 
 @celery_app.task(name="generate_daily_report")
 def generate_daily_report() -> str:
-    """STUB. Real plan: aggregate the day's alerts and health trends per
-    project, render a PDF via the exports pipeline (routers/exports.py),
-    and store it in S3/MinIO for download from the dashboard. Registered
-    and scheduled today so the wiring is real; body is a placeholder.
+    return asyncio.run(_generate_daily_report())
+
+
+async def _generate_daily_report() -> str:
+    """Aggregates the day's alerts and twin health per project, renders a
+    PDF, and stores it in S3/MinIO — the same real pipeline
+    routers/exports.py's /report endpoint uses (services/exports/), just
+    run on a schedule for every project rather than on demand. boto3 is
+    sync; called directly rather than via run_in_threadpool since this
+    task isn't competing with concurrent request handling the way the
+    FastAPI endpoint is.
     """
-    logger.info("generate_daily_report stub invoked — PDF generation not yet implemented")
-    return "not_implemented"
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    generated = 0
+    async with task_scope() as db:
+        projects = (await db.execute(select(Project))).scalars().all()
+        for project in projects:
+            twins = (
+                await db.execute(select(TwinObject).where(TwinObject.project_id == project.id))
+            ).scalars().all()
+            alerts = (
+                await db.execute(
+                    select(Alert)
+                    .where(Alert.project_id == project.id, Alert.created_at >= since)
+                    .order_by(Alert.created_at.desc())
+                )
+            ).scalars().all()
+
+            pdf_bytes = generate_report_pdf(project, list(twins), list(alerts))
+            key = f"reports/{project.id}/daily-{datetime.now(timezone.utc).date()}.pdf"
+            download_url = upload_bytes(key, pdf_bytes, "application/pdf")
+            logger.info("Generated daily report for project %s -> %s", project.id, download_url)
+            generated += 1
+
+    return f"generated {generated} report(s)"

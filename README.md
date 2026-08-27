@@ -47,6 +47,14 @@ docker compose -f infra/docker-compose.yml up -d --build api worker
 Nothing else changes — every AI-facing code path goes through the same
 adapter interface (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-mockreal-ai-switch)).
 
+If `docker compose up` fails to bind a port (8000, 9000, or 9001 already in
+use by something else on your machine), set `API_PORT`, `MINIO_API_PORT`,
+and/or `MINIO_CONSOLE_PORT` in `.env` — see the comments in
+[.env.example](.env.example). If you change `MINIO_API_PORT`, also update
+`S3_PUBLIC_URL` to match, or presigned download URLs (e.g. PDF report
+links) will fail with a confusing `InvalidAccessKeyId` rather than an
+obvious port error.
+
 ## Other commands
 
 ```bash
@@ -93,17 +101,16 @@ then `pytest digitwin/tests/test_health_score.py digitwin/tests/test_ai_mock_ada
 
 This is a scoped build, not a shortcut — see the table in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#whats-real-vs-stubbed) for the
-full breakdown. Two things worth calling out explicitly:
-
-- **This was built without a local Docker daemon available**, so the
-  Postgres-backed test suite and the full `docker compose up` flow have
-  been reviewed carefully but not executed end-to-end in this environment.
-  The frontend (`npm run build`, `next dev`), the backend's DB-independent
-  tests, and the LangGraph agent graph *were* run and verified. Run
-  `make up` and `make test` as your first step to confirm the full stack
-  on your machine.
-- Auth is real-shaped (bcrypt + JWT + a role table) but minimal — no OAuth,
-  password reset, or email verification. RAG, the full 8-agent LangGraph
-  graph, real CV models, the ROS2 bridge, and PDF/Slack/email/voice exports
-  are architectural stubs with documented real-implementation plans in
-  their own files, not functional yet.
+full breakdown, and the "Verified end-to-end" / dated sections below it for
+what's actually been run (not just written) and the real bugs that surfaced
+along the way. As of the last verification pass: sensor ingest, live 3D
+twin, health/anomaly detection and alerting, the mock/real AI switch, RAG
+(document upload/chunk/embed/retrieve), 5 of 8 LangGraph agent nodes, and
+PDF report export are all real and confirmed working against a fresh
+`docker compose down -v && up` with zero manual steps. Auth is real-shaped
+but minimal (no OAuth/password reset). Computer vision stays an explicit
+mock — there's no real image data anywhere in this slice for a real model
+to run against (see `cv/pipeline.py`). CAD export and Slack/email/voice
+alerting are explicit stubs / not implemented. The ROS2 bridge is
+documentation-only, untested against real ROS2/Gazebo (no such environment
+was available).

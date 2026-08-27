@@ -17,6 +17,12 @@ class Settings(BaseSettings):
     celery_result_backend: str = "redis://localhost:6379/2"
 
     s3_endpoint_url: str = "http://localhost:9000"
+    # Used only to *sign* presigned download URLs — must be reachable from
+    # wherever the URL is opened (a browser on the host), unlike
+    # s3_endpoint_url above, which is what the api container itself uses
+    # to reach MinIO over the docker-compose network and won't resolve
+    # from a host browser.
+    s3_public_url: str = "http://localhost:9000"
     s3_access_key: str = "digitwin"
     s3_secret_key: str = "digitwin123"
     s3_bucket: str = "digitwin-uploads"
